@@ -257,3 +257,66 @@ def test_hal_end_takes_the_wake_lock_before_the_helper_stops(tmp_path, monkeypat
 def test_unwritable_wake_lock_does_not_stop_the_recorder(tmp_path, monkeypatch):
     monkeypatch.setattr(cs, "WAKE_LOCK", str(tmp_path / "missing" / "wake_lock"))
     cs.stay_awake_to_the_end()
+
+
+def feed_minutes(watch, pattern, start=0):
+    """One sample per second: True a moving minute, False a still one, None no sample.
+
+    Returns the index of the minute after which the watch says awake, or None."""
+    for index, moving in enumerate(pattern):
+        if moving is not None:
+            for second in range(60):
+                x = 200.0 * (second % 2) if moving else 3.0 * (second % 2)
+                watch.add((start + index) * 60_000_000 + second * 1_000_000, x, 0.0, 1000.0)
+        if watch.awake:
+            return index
+    return None
+
+
+def test_half_an_hour_up_after_sleep_stops():
+    # The 30th active minute is complete when the next one begins.
+    assert feed_minutes(cs.ActivityWatch(), [False] * 60 + [True] * 40) == 60 + cs.AWAKE_WINDOW
+
+
+def test_shorter_activity_does_not_stop():
+    night = [False] * 60 + [True] * (cs.AWAKE_WINDOW - 1) + [False] * 60
+    assert feed_minutes(cs.ActivityWatch(), night) is None
+
+
+def test_moving_before_sleep_does_not_stop():
+    assert feed_minutes(cs.ActivityWatch(), [True] * 120 + [False] * 120) is None
+
+
+def test_a_few_still_minutes_while_up_still_stop():
+    up = ([True] * 5 + [False]) * 10
+    assert feed_minutes(cs.ActivityWatch(), [False] * 60 + up) is not None
+    half = [True, False] * 60
+    assert feed_minutes(cs.ActivityWatch(), [False] * 60 + half) is None
+
+
+def test_a_gap_is_neither_sleep_nor_activity():
+    assert feed_minutes(cs.ActivityWatch(), [None] * 60 + [True] * 60) is None
+    assert feed_minutes(cs.ActivityWatch(), [False] * 20 + [None] * 40 + [True] * 60) is None
+    assert feed_minutes(cs.ActivityWatch(), [False] * 60 + [None] * 40 + [True] * 29) is None
+
+
+def test_hal_recording_ends_when_up(tmp_path, monkeypatch):
+    # A fake sleep-hal prints 60 still then 40 moving minutes, 1 sample per second (m/s^2).
+    helper = tmp_path / "hal"
+    helper.write_text(
+        "#!/usr/bin/env python3\n"
+        "import sys\n"
+        "for s in range(6000):\n"
+        "    a = (2.0 if s >= 3600 else 0.02) * (s % 2)\n"
+        "    print('a', s * 10**9, a, 0.0, 9.8)\n"
+        "sys.stdout.flush()\n"
+        "sys.stdin.read()\n"
+    )
+    helper.chmod(0o755)
+    monkeypatch.setattr(cs, "SLEEP_HAL", str(helper))
+    monkeypatch.setattr(cs, "WAKE_LOCK", str(tmp_path / "lock"))
+    monkeypatch.setattr(cs, "CHARGER_PRESENT", str(tmp_path / "missing"))
+    monkeypatch.setattr(cs, "battery_capacity", lambda: None)
+    out = tmp_path / "night.jsonl"
+    assert cs.run_hal(str(out), 60.0, 300.0) == "awake"
+    assert '"type":"stopped"' in out.read_text() and '"reason":"awake"' in out.read_text()

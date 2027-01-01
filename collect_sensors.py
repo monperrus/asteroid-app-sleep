@@ -46,6 +46,10 @@ BATTERY_CHECK_EVERY = 300.0   # seconds
 CHARGER_PRESENT = os.environ.get("SLEEP_CHARGER_FILE", "/sys/class/power_supply/usb/present")
 CHARGER_CHECK_EVERY = 15.0    # seconds, while awake
 CHARGER_CONFIRM = 60.0        # seconds on the charger that end the recording
+ACTIVE_MINUTE = 50.0          # milli-g, mean change between samples of a minute spent moving
+AWAKE_WINDOW = 30             # minutes of activity that end the recording
+AWAKE_MINUTES = 24            # of them that must be active, the first and the last included
+ASLEEP_MINUTES = 3            # active minutes at most in the quiet window that must come first
 WAKE_LOCK = os.environ.get("SLEEP_WAKE_LOCK_FILE", "/sys/power/wake_lock")
 END_WAKE_LOCK = "sleep-recorder-end 60000000000"   # name, ns after which it ends by itself
 SELECT_TIMEOUT = 30.0         # bounds latency while awake; pauses in suspend
@@ -293,6 +297,55 @@ class ChargerWatch:
         return now - self.on_since >= CHARGER_CONFIRM
 
 
+class ActivityWatch:
+    """Tells when the wearer has been up for AWAKE_WINDOW minutes: the night is over.
+
+    A minute is active when its samples change by more than ACTIVE_MINUTE on
+    average (sum of the three axes). It can stop the recording only after
+    one quiet window, so moving about between START and falling asleep does
+    not. It sees only the samples that are recorded anyway: no wakeup.
+    """
+
+    def __init__(self):
+        self.window = collections.deque(maxlen=AWAKE_WINDOW)   # active or not; None: no sample
+        self.slept = False
+        self.awake = False
+        self.previous = None
+        self.minute = None
+        self.total = 0.0
+        self.count = 0
+
+    def add(self, timestamp_us, x, y, z):
+        """Take one accelerometer sample, in milli-g."""
+        minute = timestamp_us // 60_000_000
+        if self.minute is None:
+            self.minute = minute
+        elif minute > self.minute:
+            self.close_minute()
+            # A gap is neither quiet nor active.
+            for _ in range(min(minute - self.minute - 1, AWAKE_WINDOW)):
+                self.push(None)
+            self.minute = minute
+        if self.previous is not None:
+            self.total += sum(abs(a - b) for a, b in zip((x, y, z), self.previous))
+            self.count += 1
+        self.previous = (x, y, z)
+
+    def close_minute(self):
+        self.push(self.total / self.count > ACTIVE_MINUTE if self.count else None)
+        self.total, self.count = 0.0, 0
+
+    def push(self, active):
+        self.window.append(active)
+        if len(self.window) < AWAKE_WINDOW:
+            return
+        active_minutes = self.window.count(True)
+        if None not in self.window and active_minutes <= ASLEEP_MINUTES:
+            self.slept = True
+        if self.slept and self.window[0] and self.window[-1] and active_minutes >= AWAKE_MINUTES:
+            self.awake = True
+
+
 class HeartRateCycle:
     """Stream the HRM continuously (period 0), or switch it on every period,
     take one median reading and switch it off.
@@ -526,7 +579,7 @@ class HalHeartRate:
                     observed_epoch=sample_wall_time(timestamp_us, time.time(), boottime()))
 
 
-def write_hal_movement(output, fields):
+def write_hal_movement(output, fields, activity=None):
     """Write `a TS_NS X Y Z` (m/s^2) as a movement event in sensorfwd's milli-g."""
     if len(fields) != 5 or fields[0] != "a":
         return False
@@ -538,6 +591,8 @@ def write_hal_movement(output, fields):
         {"accelerometer": {"sensor_timestamp": timestamp_us, "x": round(x, 3), "y": round(y, 3), "z": round(z, 3)}},
         observed_epoch=sample_wall_time(timestamp_us, time.time(), boottime()),
     )
+    if activity is not None:
+        activity.add(timestamp_us, x, y, z)
     return True
 
 
@@ -569,6 +624,7 @@ def run_hal(output_path, duration, heart_rate_period):
     got_sample = False
     next_battery_check = started
     charger = ChargerWatch()
+    activity = ActivityWatch()
     try:
         with open(output_path, "a", encoding="utf-8") as output:
             STATUS.publish()
@@ -591,6 +647,11 @@ def run_hal(output_path, duration, heart_rate_period):
                     print("Stopped: on the charger.", file=sys.stderr)
                     stop_reason = "charger"
                     break
+                if activity.awake:
+                    write_event(output, "stopped", {"reason": "awake"})
+                    print(f"Stopped: {AWAKE_WINDOW} min of activity after sleep.", file=sys.stderr)
+                    stop_reason = "awake"
+                    break
                 heart_rate.step(output, now)
                 wait = min(SELECT_TIMEOUT, deadline - now, heart_rate.deadline() - now)
                 readable, _, _ = select.select([helper.stdout], [], [], max(0.0, wait))
@@ -600,7 +661,7 @@ def run_hal(output_path, duration, heart_rate_period):
                 if not line:
                     raise HalUnavailable(f"sleep-hal exited ({helper.wait()})", deadline - boottime())
                 fields = line.split()
-                if write_hal_movement(output, fields):
+                if write_hal_movement(output, fields, activity):
                     got_sample = True
                 elif fields[0] == "h" and len(fields) == 4:
                     heart_rate.receive(output, int(fields[1]), float(fields[2]), int(fields[3]))
@@ -689,6 +750,7 @@ def main():
             deadline = boottime() + duration
             next_battery_check = boottime()
             charger = ChargerWatch()
+            activity = ActivityWatch()
             STATUS.publish()
 
             while True:
@@ -707,6 +769,11 @@ def main():
                     write_event(output, "stopped", {"reason": "charger"})
                     print("Stopped: on the charger.", file=sys.stderr)
                     stop_reason = "charger"
+                    break
+                if activity.awake:
+                    write_event(output, "stopped", {"reason": "awake"})
+                    print(f"Stopped: {AWAKE_WINDOW} min of activity after sleep.", file=sys.stderr)
+                    stop_reason = "awake"
                     break
                 try:
                     heart_rate.step(output, now)
@@ -744,6 +811,7 @@ def main():
                         },
                         observed_epoch=sample_wall_time(timestamp_us, wall_now, boot_now),
                     )
+                    activity.add(timestamp_us, x, y, z)
                 output.flush()
         end_reason = stop_reason or "done"
     except KeyboardInterrupt:

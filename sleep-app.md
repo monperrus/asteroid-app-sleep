@@ -78,6 +78,12 @@ Putting the watch on the charger ends the recording after a minute, with a
 reports a bpm. A recording started on the
 charger goes on until the watch has been off it once.
 
+Getting up ends it too, with a `{"type":"stopped","reason":"awake"}` event: 30 min
+in which at least 24 are active, the first and the last included. A minute is active when the
+acceleration changes by more than 50 milli-g from one sample to the next, on average (sum of the
+three axes). This needs a quiet half hour first (3 active minutes at most), so moving about before
+falling asleep does not end the night; being up for half an hour in the middle of the night does.
+
 A recording lasts ten hours unless stopped. It writes:
 
 - JSONL data to `/home/ceres/sleep-recordings/sleep-<UTC timestamp>.jsonl`
@@ -108,7 +114,7 @@ START: the button turns amber (STARTING) and the watch buzzes; after about
 the number of movement samples and heart-rate readings and the last bpm,
 updated every 30 s. Hold STOP for one second to end the recording; the app
 then shows how the last recording ended (stopped, finished, low battery, on the
-charger).
+charger, up).
 The app writes `start|stop UNIXTIME` to
 `~/.local/state/sleep-recorder/command`; `sleep-control.path` (system) turns
 that into `systemctl start|stop sleep-recorder.service`. The display follows
