@@ -13,7 +13,7 @@ clinical-grade data.
 | `collect_sensors.py` | collector: accelerometer (~1 Hz) through `sleep-hal`, or streamed from the sensorfwd socket as a fallback, + one heart-rate reading per 300 s → JSONL and a status file; stops below 10 % battery, after 30 min of activity once you have slept, or a minute after the watch is put on the charger (no Python D-Bus deps) |
 | `test_collect_sensors.py` | host tests for the frame parser and timestamp mapping (`python3 -m pytest -q test_collect_sensors.py`) |
 | `sleep-recorder.service` | systemd **system** unit (survives launcher death), runs the recorder as root (the files stay ceres's); stops sensorfwd, Wi-Fi, Bluetooth and the always-on display for the night |
-| `sleep-recorder-service.sh` | the service's main process (10 h recording, PID file, traps) |
+| `sleep-recorder-service.sh` | the service's main process (10 h recording, PID file, traps); leaves a compressed copy, `.jsonl.gz`, once the recording has ended |
 | `sleep-hal.c`, `sleep-hal`, `build-sleep-hal.sh` | root helper that reads the sensors HAL directly: accelerometer batched in the hub's FIFO and drained every 20 s, heart rate on demand (the binary is built by the script, armv7 hard-float) |
 | `sleep.qml` | the **Sleep** app: START/STOP, elapsed time, movement and heart-rate counts, last bpm |
 | `qml-run-sleep` | `/usr/bin/qml` with the file access the app needs (status read, command write) |

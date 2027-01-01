@@ -3,13 +3,14 @@
 
 set -eu
 
-collector=/home/ceres/collect_sensors.py
-recordings=/home/ceres/sleep-recordings
-state=/home/ceres/.local/state/sleep-recorder
+home=${SLEEP_HOME:-/home/ceres}
+collector=$home/collect_sensors.py
+recordings=$home/sleep-recordings
+state=$home/.local/state/sleep-recorder
 pid_file="$state/recording.pid"
 duration_seconds=${SLEEP_DURATION:-36000}
 
-user=ceres
+user=${SLEEP_USER:-ceres}
 install -d -o "$user" -g "$user" "$recordings" "$state"
 umask 077
 
@@ -24,12 +25,22 @@ collector_pid=
 cleanup() {
     rm -f "$pid_file"
 }
+# The compressed copy is 7 times smaller, for the transfer over Bluetooth. It gets its name once complete: a .gz says
+# that the recording has ended. Without it (the watch died, or no space left) the recording itself is still there.
+compress() {
+    if gzip -c "$output" > "$output.gz.part" && chown "$user:$user" "$output.gz.part"; then
+        mv "$output.gz.part" "$output.gz"
+    else
+        rm -f "$output.gz.part"
+    fi
+}
 # A stop reaches the collector alone (KillMode=mixed): it then closes
 # sleep-hal's stdin, and sleep-hal drains the FIFO (up to 20 s of samples)
 # before it exits.
 stop() {
     [ -n "$collector_pid" ] && kill -TERM "$collector_pid" 2>/dev/null
     [ -n "$collector_pid" ] && wait "$collector_pid"
+    compress
     cleanup
     exit 0
 }
@@ -55,4 +66,7 @@ fi
 SLEEP_SOURCE=hal SLEEP_STATUS_FILE="$state/status" \
     python3 "$collector" "$output" "$duration_seconds" 1 "$heart_rate_period" >"$log" 2>&1 &
 collector_pid=$!
-wait "$collector_pid"
+status=0
+wait "$collector_pid" || status=$?
+compress
+exit "$status"
