@@ -33,13 +33,12 @@ def test_recorder_turns_wifi_off_and_restores_only_what_it_turned_off() -> None:
     assert "[ -e /run/sleep-recorder-disabled-wifi ]" in stop
 
 
-def test_recorder_turns_bluetooth_off_through_bluez_and_restores_it() -> None:
+def test_recorder_turns_bluetooth_off_through_bluez_and_always_on_after() -> None:
     recorder = (ROOT / "sleep-recorder.service").read_text()
     start = next(line for line in recorder.splitlines() if "bluetoothctl power off" in line)
     stop = next(line for line in recorder.splitlines() if "bluetoothctl power on" in line)
     assert start.startswith("ExecStartPre=") and stop.startswith("ExecStopPost=")
-    assert start.index("touch /run/sleep-recorder-disabled-bluetooth") < start.index("bluetoothctl power off")
-    assert "[ -e /run/sleep-recorder-disabled-bluetooth ]" in stop
+    assert "if " not in stop   # on after every night, whatever it was before
     # rfkill or connmanctl would cut the chip under bluesleep, which then holds a wake lock.
     commands = "\n".join(line for line in recorder.splitlines() if line.startswith("Exec"))
     assert "rfkill" not in commands and "disable bluetooth" not in commands

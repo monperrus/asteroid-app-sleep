@@ -98,8 +98,8 @@ stopping the recording. Starting an already active service is a no-op. It
 stops `sensorfwd` for the recording (and starts it after only if it ran);
 it first switches the modem off (LTE and sound, `sleep-modem-off`; not restored after), and
 it also turns Wi-Fi, Bluetooth and the always-on display off for the
-recording and each back on after, if it was on (Bluetooth through BlueZ, so
-bluesleep holds no wake lock). From the last sample until all that is done it holds a wake
+recording. After it Bluetooth is always on, the others only if they were on before (Bluetooth through
+BlueZ, so bluesleep holds no wake lock). From the last sample until all that is done it holds a wake
 lock (`sleep-recorder-end`, 60 s at most): without it the watch sleeps through its own shutdown,
 and the service ends minutes late, when an alarm wakes the watch.
 With continuous heart rate the recorder costs 38-54 mA (AP awake 55-64 % of the time, much of it
